@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>4人対戦 ブロック崩しポン</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.7.77/Tone.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'M PLUS Rounded 1c', sans-serif;
+            background-color: #1a202c;
+            color: #e2e8f0;
+            overscroll-behavior: none;
+        }
+        canvas {
+            background-color: #000;
+            border-radius: 0.5rem;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.3);
+            border: 2px solid #4a5568;
+        }
+        .team1-text { color: #48bb78; }
+        .team2-text { color: #4299e1; }
+        
+        .key-indicator {
+            border: 2px solid #4a5568;
+            border-radius: 0.375rem;
+            padding: 0.25rem 0.5rem;
+            font-weight: bold;
+            min-width: 30px;
+            text-align: center;
+        }
+        .modal-button {
+            background-color: #4a5568;
+            border: none;
+            color: white;
+            padding: 1rem 2rem;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+            font-size: 1.25rem;
+            margin: 0.5rem;
+            cursor: pointer;
+            border-radius: 0.5rem;
+            transition: background-color 0.3s, transform 0.1s;
+            font-weight: bold;
+        }
+        .modal-button:hover {
+            background-color: #6366f1;
+            transform: scale(1.05);
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-6xl mx-auto">
+        <div class="flex justify-between items-center mb-2 text-3xl font-bold px-2">
+            <div class="text-center">
+                <h2 class="team1-text">TEAM 1</h2>
+                <p id="score-team1">10</p>
+            </div>
+            <div class="text-center text-yellow-400">
+                <h2 class="text-2xl">TIME</h2>
+                <p id="timer">60</p>
+            </div>
+            <div class="text-center">
+                <h2 class="team2-text">TEAM 2</h2>
+                <p id="score-team2">10</p>
+            </div>
+        </div>
+
+        <canvas id="gameCanvas" class="w-full"></canvas>
+    </div>
+
+    <!-- 操作説明 -->
+    <div class="mt-4 p-4 bg-gray-800 rounded-lg shadow-lg w-full max-w-6xl">
+        <h3 class="text-xl font-bold text-center mb-3">操作方法</h3>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+            <div>
+                <p class="font-bold text-lg" style="color: #48bb78;">PLAYER 1 (後衛)</p>
+                <div class="key-indicator inline-block bg-gray-700">Q</div> で上昇
+            </div>
+            <div>
+                <p class="font-bold text-lg" style="color: #f56565;">PLAYER 2 (前衛)</p>
+                <div class="key-indicator inline-block bg-gray-700">R</div> で下降
+            </div>
+            <div>
+                <p class="font-bold text-lg" style="color: #4299e1;">PLAYER 3 (前衛)</p>
+                <div class="key-indicator inline-block bg-gray-700">U</div> で下降
+            </div>
+            <div>
+                <p class="font-bold text-lg" style="color: #ecc94b;">PLAYER 4 (後衛)</p>
+                <div class="key-indicator inline-block bg-gray-700">P</div> で上昇
+            </div>
+        </div>
+        <p class="text-center mt-3 text-sm text-gray-400">※キーを離すと逆方向に動きます。COMは自動で操作します。</p>
+    </div>
+
+    <!-- ゲームオーバー/スタートのモーダル -->
+    <div id="modal" class="absolute inset-0 bg-black bg-opacity-70 flex items-center justify-center">
+        <div id="modal-content" class="bg-gray-800 p-8 rounded-lg text-center shadow-2xl">
+            <!-- この中身はJSで動的に変更されます -->
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const modal = document.getElementById('modal');
+        const modalContent = document.getElementById('modal-content');
+        const scoreTeam1El = document.getElementById('score-team1');
+        const scoreTeam2El = document.getElementById('score-team2');
+        const timerEl = document.getElementById('timer');
+
+        // 効果音のセットアップ
+        let sounds;
+        function setupSounds() {
+            sounds = {
+                paddleHit: new Tone.Synth({ oscillator: { type: 'sine' }, envelope: { attack: 0.005, decay: 0.1, sustain: 0.3, release: 0.1 } }).toDestination(),
+                brickHit: new Tone.MembraneSynth({ pitchDecay: 0.05, octaves: 10, envelope: { attack: 0.001, decay: 0.4, sustain: 0.01, release: 1.4, attackCurve: 'exponential' } }).toDestination(),
+                wallHit: new Tone.MembraneSynth({ pitchDecay: 0.01, octaves: 2, envelope: { attack: 0.001, decay: 0.2, sustain: 0 } }).toDestination(),
+                powerUp: new Tone.Synth({ oscillator: { type: 'sawtooth' }, envelope: { attack: 0.01, decay: 0.1, sustain: 0.2, release: 0.1 } }).toDestination(),
+                gameStart: new Tone.PolySynth(Tone.Synth).toDestination(),
+                gameOver: new Tone.PolySynth(Tone.Synth).toDestination()
+            };
+        }
+
+
+        // キャンバスのサイズをコンテナに合わせる
+        const aspectRatio = 16 / 9;
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            const width = container.clientWidth;
+            canvas.width = width;
+            canvas.height = width / aspectRatio;
+            if (game.state !== 'playing') {
+                draw(); // ゲーム中でなければ再描画
+            }
+        }
+        
+        // ゲームの状態管理
+        const game = {
+            state: 'title', // 'title', 'playing', 'gameOver'
+            timer: 60,
+            timerInterval: null,
+            keys: {},
+            humanPlayers: 0,
+            elements: {
+                ball: {},
+                paddles: [],
+                bricks: []
+            }
+        };
+
+        // --- ゲーム要素の定義 ---
+
+        const PADDLE_WIDTH = 15;
+        const PADDLE_HEIGHT = 100;
+        const SHORT_PADDLE_HEIGHT = 70; // 前衛用の短いラケットの高さ
+        const PADDLE_SPEED = 8;
+        const COM_PADDLE_SPEED = 5;
+        const BALL_RADIUS = 10;
+        const BALL_SPEED_X_NORMAL = 8;
+        const BALL_SPEED_INCREMENT = 2; // ラリー毎の加速量
+        const BALL_SPEED_X_MAX = 20;    // ボールの最大速度
+        const BRICK_COUNT = 10; // 縦に並べるブロックの数
+        const BRICK_WIDTH = 30;
+
+        function createPaddles() {
+            const rearXPos = canvas.width / 10; // 後衛のX座標
+            const frontXPos = canvas.width / 4; // 前衛のX座標
+            const VERTICAL_GAP = 40;
+
+            // プレイ人数に基づいたCOM設定
+            // 0P (Demo): All COM
+            // 1P: P1 human, P2,P3,P4 COM
+            // 2P: P1,P4 human, P2,P3 COM
+            // 3P: P1,P2,P4 human, P3 COM
+            // 4P: All human
+            const isP1Com = game.humanPlayers === 0;
+            const isP2Com = game.humanPlayers < 3;
+            const isP3Com = game.humanPlayers < 4;
+            const isP4Com = game.humanPlayers < 2;
+
+            game.elements.paddles = [
+                // Team 1
+                { x: rearXPos, y: canvas.height / 2 - VERTICAL_GAP / 2 - PADDLE_HEIGHT, width: PADDLE_WIDTH, height: PADDLE_HEIGHT, color: '#48bb78', key: 'q', isCom: isP1Com }, // P1
+                { x: frontXPos, y: canvas.height / 2 + VERTICAL_GAP / 2, width: PADDLE_WIDTH, height: SHORT_PADDLE_HEIGHT, color: '#f56565', key: 'r', isCom: isP2Com }, // P2
+                // Team 2
+                { x: canvas.width - frontXPos - PADDLE_WIDTH, y: canvas.height / 2 - VERTICAL_GAP / 2 - SHORT_PADDLE_HEIGHT, width: PADDLE_WIDTH, height: SHORT_PADDLE_HEIGHT, color: '#4299e1', key: 'u', isCom: isP3Com }, // P3
+                { x: canvas.width - rearXPos - PADDLE_WIDTH, y: canvas.height / 2 + VERTICAL_GAP / 2, width: PADDLE_WIDTH, height: PADDLE_HEIGHT, color: '#ecc94b', key: 'p', isCom: isP4Com }, // P4
+            ];
+        }
+
+        function createBricks() {
+            game.elements.bricks = [];
+            const newBrickHeight = canvas.height / BRICK_COUNT;
+
+            for (let r = 0; r < BRICK_COUNT; r++) {
+                const brickY = r * newBrickHeight;
+                // Team 1 Bricks
+                game.elements.bricks.push({
+                    x: 10, y: brickY, width: BRICK_WIDTH, height: newBrickHeight, status: 1, team: 1, color: r % 2 === 0 ? '#48bb78' : '#f56565',
+                });
+                // Team 2 Bricks
+                game.elements.bricks.push({
+                    x: canvas.width - 10 - BRICK_WIDTH, y: brickY, width: BRICK_WIDTH, height: newBrickHeight, status: 1, team: 2, color: r % 2 === 0 ? '#4299e1' : '#ecc94b',
+                });
+            }
+        }
+
+        function resetBall() {
+            game.elements.ball = {
+                x: canvas.width / 2,
+                y: canvas.height / 2,
+                radius: BALL_RADIUS,
+                dx: Math.random() > 0.5 ? BALL_SPEED_X_NORMAL : -BALL_SPEED_X_NORMAL,
+                dy: (Math.random() - 0.5) * 8,
+                color: '#e2e8f0',
+                lastHitByTeam: 0, // 0: none, 1: team1, 2: team2
+                lastHitByPaddleIndex: -1, // 最後に触れたラケットのindex
+                powerUpCount: 0 // 味方内でのラリー回数
+            };
+        }
+
+        // --- 描画関数 ---
+        function drawRect(x, y, w, h, color) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.roundRect(x, y, w, h, [5]);
+            ctx.fill();
+        }
+
+        function drawCircle(x, y, r, color) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function drawPaddles() {
+            game.elements.paddles.forEach(p => {
+                drawRect(p.x, p.y, p.width, p.height, p.color);
+                if (p.isCom) {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+                    ctx.font = 'bold 14px "M PLUS Rounded 1c"';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('COM', p.x + p.width / 2, p.y + p.height / 2 + 5);
+                }
+            });
+        }
+
+        function drawBricks() {
+            game.elements.bricks.forEach(b => {
+                if (b.status === 1) drawRect(b.x, b.y, b.width, b.height, b.color);
+            });
+        }
+
+        function drawBall() {
+            if(game.elements.ball.x) drawCircle(game.elements.ball.x, game.elements.ball.y, game.elements.ball.radius, game.elements.ball.color);
+        }
+
+        function drawNet() {
+            ctx.strokeStyle = '#4a5568';
+            ctx.lineWidth = 4;
+            ctx.setLineDash([10, 10]);
+            ctx.beginPath();
+            ctx.moveTo(canvas.width / 2, 0);
+            ctx.lineTo(canvas.width / 2, canvas.height);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // --- ゲームロジック ---
+        function updatePaddlePositions() {
+            game.elements.paddles.forEach((p, index) => {
+                if (p.isCom) {
+                    // COM Logic
+                    const ball = game.elements.ball;
+                    if (!ball.x) return; // ボールがなければ何もしない
+
+                    const paddleCenterY = p.y + p.height / 2;
+                    const isTeam1Paddle = p.x < canvas.width / 2;
+                    const isFrontLine = (index === 1 || index === 2);
+                    
+                    // ボールが自分から遠ざかっている場合は動かない
+                    if ((isTeam1Paddle && ball.dx > 0) || (!isTeam1Paddle && ball.dx < 0)) {
+                        return; 
+                    }
+
+                    let targetY = ball.y; // デフォルトのターゲットはボールの中心（攻撃的）
+
+                    // 前衛のCOMで、ラリー回数が5回未満の場合
+                    if (isFrontLine && ball.powerUpCount < 5) {
+                        // ラリーを狙うため、角度をつけて打ち返せる位置に移動
+                        // ボールが画面の上半分にある場合は、パドルの下側で打ってボールを上に打ち上げる
+                        if (ball.y < canvas.height / 2) {
+                            targetY = ball.y + p.height / 4;
+                        } else {
+                        // ボールが画面の下半分にある場合は、パドルの上側で打ってボールを下に打ち下ろす
+                            targetY = ball.y - p.height / 4;
+                        }
+                    } 
+                    // 後衛のCOM、またはラリー5回以上の前衛COMは、ボールの中心を狙いストレートに打ち返す
+
+                    // ターゲットに向かってパドルを移動
+                    if (paddleCenterY < targetY - 10) { // 僅かなデッドゾーンで振動防止
+                        p.y += COM_PADDLE_SPEED;
+                    } else if (paddleCenterY > targetY + 10) {
+                        p.y -= COM_PADDLE_SPEED;
+                    }
+                } else {
+                    // Human Logic
+                    const isRearGuard = (index === 0 || index === 3); // P1 or P4
+                    if (isRearGuard) {
+                        // P1 & P4: Press to go UP, release to go DOWN
+                        if (game.keys[p.key]) {
+                            p.y -= PADDLE_SPEED;
+                        } else {
+                            p.y += PADDLE_SPEED / 2;
+                        }
+                    } else {
+                        // P2 & P3: Press to go DOWN, release to go UP
+                        if (game.keys[p.key]) {
+                            p.y += PADDLE_SPEED;
+                        } else {
+                            p.y -= PADDLE_SPEED / 2;
+                        }
+                    }
+                }
+                // 壁との衝突判定
+                if (p.y < 0) p.y = 0;
+                if (p.y + p.height > canvas.height) p.y = canvas.height - p.height;
+            });
+        }
+        
+        function updateBallPosition() {
+            const b = game.elements.ball;
+            if (!b) return;
+
+            // 1. ボールを移動
+            b.x += b.dx;
+            b.y += b.dy;
+
+            // 2. 壁との衝突判定 (ブルブル対策)
+            if (b.y - b.radius < 0) {
+                b.y = b.radius;
+                b.dy *= -1;
+                if(sounds) sounds.wallHit.triggerAttackRelease('C2', '8n');
+            } else if (b.y + b.radius > canvas.height) {
+                b.y = canvas.height - b.radius;
+                b.dy *= -1;
+                if(sounds) sounds.wallHit.triggerAttackRelease('C2', '8n');
+            }
+            if (b.x - b.radius < 0) {
+                b.x = b.radius;
+                b.dx *= -1;
+                if(sounds) sounds.wallHit.triggerAttackRelease('C2', '8n');
+            } else if (b.x + b.radius > canvas.width) {
+                b.x = canvas.width - b.radius;
+                b.dx *= -1;
+                if(sounds) sounds.wallHit.triggerAttackRelease('C2', '8n');
+            }
+
+            // 3. パドルとの衝突判定
+            let paddleHitThisFrame = false;
+            for (const [index, p] of game.elements.paddles.entries()) {
+                if (paddleHitThisFrame) continue; // このフレームで既に当たっていたら無視
+
+                // ボールとパドルの矩形が重なっているか判定
+                if (b.x + b.radius > p.x && b.x - b.radius < p.x + p.width && b.y + b.radius > p.y && b.y - b.radius < p.y + p.height) {
+                    const currentTeam = (index < 2) ? 1 : 2;
+                    
+                    // 【修正点】方向チェックを削除し、どの方向からでも当たるようにした
+                    paddleHitThisFrame = true;
+
+                    // 加速ロジック
+                    if (b.lastHitByTeam === currentTeam) {
+                        // 同じチーム内でラリーが続いている場合
+                        if (b.lastHitByPaddleIndex !== index && b.lastHitByPaddleIndex !== -1) {
+                            // 前回と違うラケットに当たった場合のみ加速
+                            b.powerUpCount++;
+                            if(sounds) sounds.powerUp.triggerAttackRelease('G5', '16n');
+                        }
+                        // 同じラケットの場合は加速しない (powerUpCountは維持)
+                    } else {
+                        // 相手チームに当たったらリセット
+                        b.powerUpCount = 0;
+                    }
+
+                    // スピード計算
+                    const currentSpeedX = BALL_SPEED_X_NORMAL + b.powerUpCount * BALL_SPEED_INCREMENT;
+                    const targetSpeedX = Math.min(currentSpeedX, BALL_SPEED_X_MAX);
+
+                    // 方向を反転して速度を適用
+                    b.dx = (b.dx > 0 ? -1 : 1) * targetSpeedX;
+                    
+                    // パドルにめり込まないように位置を補正
+                    if (b.dx < 0) { // 左向きに跳ね返った場合
+                        b.x = p.x - b.radius;
+                    } else { // 右向きに跳ね返った場合
+                        b.x = p.x + p.width + b.radius;
+                    }
+
+                    // パドルの当たった場所でY方向の速度を変更
+                    let collidePoint = (b.y - (p.y + p.height / 2)) / (p.height / 2);
+                    b.dy = collidePoint * 8;
+
+                    // 最後にヒットした情報を更新
+                    b.lastHitByTeam = currentTeam;
+                    b.lastHitByPaddleIndex = index;
+                    b.color = b.powerUpCount > 0 ? '#f6ad55' : '#e2e8f0';
+                    if(sounds) sounds.paddleHit.triggerAttackRelease('C5', '8n');
+                }
+            }
+
+            // 4. ブロックとの衝突判定
+            for (const br of game.elements.bricks) {
+                if (br.status === 1) {
+                    if (b.x + b.radius > br.x && b.x - b.radius < br.x + br.width && b.y + b.radius > br.y && b.y - b.radius < br.y + br.height) {
+                        br.status = 0;
+                        b.dx *= -1;
+                        if(sounds) sounds.brickHit.triggerAttackRelease('G3', '8n');
+                        updateScore();
+
+                        // 相手チームのブロックに当たったら加速をリセット
+                        if (br.team !== b.lastHitByTeam) {
+                            b.powerUpCount = 0;
+                            const targetSpeedX = BALL_SPEED_X_NORMAL;
+                            b.dx = (b.dx > 0 ? 1 : -1) * targetSpeedX;
+                            b.color = '#e2e8f0';
+                        }
+                        break; // 1フレームで壊すブロックは1つだけ
+                    }
+                }
+            }
+        }
+
+        function updateScore() {
+            const score1 = game.elements.bricks.filter(b => b.team === 1 && b.status === 1).length;
+            const score2 = game.elements.bricks.filter(b => b.team === 2 && b.status === 1).length;
+            scoreTeam1El.textContent = score1;
+            scoreTeam2El.textContent = score2;
+
+            if (score1 === 0 || score2 === 0) endGame();
+        }
+        
+        function checkGameOver() {
+            if (game.timer <= 0) endGame();
+        }
+
+        // --- メインループ ---
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawNet();
+            if (game.state !== 'title') {
+                drawPaddles();
+                drawBricks();
+                drawBall();
+            }
+        }
+
+        function update() {
+            updatePaddlePositions();
+            updateBallPosition();
+            checkGameOver();
+        }
+
+        function gameLoop() {
+            if (game.state === 'playing') {
+                update();
+                draw();
+                requestAnimationFrame(gameLoop);
+            }
+        }
+
+        // --- ゲームフロー制御 ---
+        function showTitleScreen() {
+            game.state = 'title';
+            modal.style.display = 'flex';
+            modalContent.innerHTML = `
+                <h2 class="text-4xl font-bold mb-4">ようこそ！</h2>
+                <p class="mb-6 text-lg">プレイする人数を選んでください</p>
+                <div>
+                    <button id="start1P" class="modal-button">1人でプレイ</button>
+                    <button id="start2P" class="modal-button">2人でプレイ</button>
+                </div>
+                <div>
+                    <button id="start3P" class="modal-button">3人でプレイ</button>
+                    <button id="start4P" class="modal-button">4人でプレイ</button>
+                </div>
+                <div class="mt-4">
+                    <button id="startDemo" class="modal-button bg-indigo-600 hover:bg-indigo-700">デモプレイ</button>
+                </div>
+            `;
+            document.getElementById('start1P').addEventListener('click', () => startGame(1));
+            document.getElementById('start2P').addEventListener('click', () => startGame(2));
+            document.getElementById('start3P').addEventListener('click', () => startGame(3));
+            document.getElementById('start4P').addEventListener('click', () => startGame(4));
+            document.getElementById('startDemo').addEventListener('click', () => startGame(0)); // 0 players = Demo Mode
+            resetGame(false); // ゲーム要素は作らず描画だけする
+        }
+        
+        async function startGame(numPlayers) {
+            if (game.state === 'playing') return;
+
+            // ユーザー操作をきっかけにオーディオを開始
+            if (Tone.context.state !== 'running') {
+                await Tone.start();
+                console.log('Audio context started');
+                setupSounds();
+            }
+
+            game.humanPlayers = numPlayers;
+
+            resetGame(true); // ゲーム要素を生成
+            game.state = 'playing';
+            modal.style.display = 'none';
+
+            game.timerInterval = setInterval(() => {
+                game.timer--;
+                timerEl.textContent = game.timer;
+                if (game.timer <= 0) {
+                    clearInterval(game.timerInterval);
+                }
+            }, 1000);
+            if(sounds) sounds.gameStart.triggerAttackRelease(['C4', 'E4', 'G4'], '8n');
+            gameLoop();
+        }
+
+        function endGame() {
+            if (game.state !== 'playing') return;
+            game.state = 'gameOver';
+            clearInterval(game.timerInterval);
+            if(sounds) sounds.gameOver.triggerAttackRelease(['C4', 'A3', 'F3'], '4n');
+            
+            const score1 = parseInt(scoreTeam1El.textContent);
+            const score2 = parseInt(scoreTeam2El.textContent);
+            
+            let title = '';
+            let titleClass = '';
+            if (score1 > score2) {
+                title = 'TEAM 1の勝利！';
+                titleClass = 'team1-text';
+            } else if (score2 > score1) {
+                title = 'TEAM 2の勝利！';
+                titleClass = 'team2-text';
+            } else {
+                title = '引き分け！';
+                titleClass = 'text-yellow-400';
+            }
+
+            modal.style.display = 'flex';
+            modalContent.innerHTML = `
+                <h2 class="text-4xl font-bold mb-4 ${titleClass}">${title}</h2>
+                <p class="mb-6 text-lg">スコア: ${score1} 対 ${score2}</p>
+                <button id="playAgainButton" class="modal-button">タイトルへ戻る</button>
+            `;
+            document.getElementById('playAgainButton').addEventListener('click', showTitleScreen);
+        }
+        
+        function resetGame(createElements) {
+            game.timer = 60;
+            timerEl.textContent = game.timer;
+            clearInterval(game.timerInterval);
+
+            if (createElements) {
+                createPaddles();
+                createBricks();
+                resetBall();
+                updateScore();
+            } else {
+                 game.elements.paddles = [];
+                 game.elements.bricks = [];
+                 game.elements.ball = {};
+                 scoreTeam1El.textContent = BRICK_COUNT;
+                 scoreTeam2El.textContent = BRICK_COUNT;
+            }
+            draw();
+        }
+
+        // --- イベントリスナー ---
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            // ゲーム中にBackspaceキーが押されたらタイトルに戻る
+            if (key === 'backspace' && game.state === 'playing') {
+                e.preventDefault(); // ブラウザの「戻る」動作を防止
+                showTitleScreen();
+                return; // 他のキー処理は行わない
+            }
+            game.keys[key] = true;
+        });
+        window.addEventListener('keyup', (e) => game.keys[e.key.toLowerCase()] = false);
+        window.addEventListener('resize', resizeCanvas);
+        
+        // --- 初期化 ---
+        window.addEventListener('load', () => {
+            resizeCanvas();
+            showTitleScreen();
+        });
+    </script>
+</body>
+</html>
+
